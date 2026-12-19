@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guitar Tuner</title>
+<meta name="claude:search" content="A guitar tuner that listens through the microphone and shows the nearest string and how many cents sharp or flat it is. Supports standard tuning plus Drop D, half step down, DADGAD, open G and open D. Dark and light themes; works like a clip-on tuner app.">
+<style>
+:root{--bg:#f6f5f2;--fg:#1c1c1e;--muted:#6b6b70;--card:#e9e7e1;--accent:#3b6cf6;--ok:#1f9d55;--warn:#e8890c;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111113;--fg:#f2f2f4;--muted:#9a9aa1;--card:#222226;--accent:#6c8cff;--ok:#38d27a;--warn:#ffa733}}
+:root[data-theme="dark"]{--bg:#111113;--fg:#f2f2f4;--muted:#9a9aa1;--card:#222226;--accent:#6c8cff;--ok:#38d27a;--warn:#ffa733}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:20px}
+select{font-size:1.05rem;padding:10px 14px;border-radius:12px;border:0;background:var(--card);color:var(--fg);max-width:100%}
+.main{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;width:100%;max-width:480px}
+#note{font-size:6.5rem;font-weight:700;line-height:1;transition:color .15s}
+#status{color:var(--muted);font-size:1.1rem;min-height:1.5em;text-align:center}
+.meter{position:relative;width:100%;height:90px;margin-top:20px}
+.tick{position:absolute;top:50%;transform:translate(-50%,-50%);background:var(--muted);opacity:.5;width:2px;height:28px}
+.tick.zero{background:var(--ok);opacity:1;width:3px;height:52px}
+#needle{position:absolute;top:50%;left:50%;width:6px;height:76px;border-radius:3px;background:var(--warn);transform:translate(-50%,-50%);transition:left .12s ease-out,opacity .2s;opacity:.15}
+.strings{display:flex;gap:8px;width:100%;max-width:480px}
+.s{flex:1;text-align:center;padding:14px 0;border-radius:12px;background:var(--card);font-weight:600;transition:background .15s,color .15s}
+.s.on{background:var(--accent);color:#fff}
+.s.ok{background:var(--ok)}
+button{font-size:1.1rem;font-weight:600;padding:14px 28px;border:0;border-radius:14px;background:var(--accent);color:#fff}
+.ok-text{color:var(--ok)}
+</style>
+</head>
+<body>
+<select id="tuning" aria-label="Tuning"></select>
+<div class="main">
+  <div id="note">–</div>
+  <div id="status">Tap Start, then play a string</div>
+  <div class="meter" id="meter"><div id="needle"></div></div>
+</div>
+<div class="strings" id="strings"></div>
+<button id="go">Start</button>
+
+<script>
+const T = {
+  "Standard (EADGBE)": [["E2",82.41],["A2",110],["D3",146.83],["G3",196],["B3",246.94],["E4",329.63]],
+  "Drop D": [["D2",73.42],["A2",110],["D3",146.83],["G3",196],["B3",246.94],["E4",329.63]],
+  "Half Step Down": [["E♭2",77.78],["A♭2",103.83],["D♭3",138.59],["G♭3",185],["B♭3",233.08],["E♭4",311.13]],
+  "DADGAD": [["D2",73.42],["A2",110],["D3",146.83],["G3",196],["A3",220],["D4",293.66]],
+  "Open G": [["D2",73.42],["G2",98],["D3",146.83],["G3",196],["B3",246.94],["D4",293.66]],
+  "Open D": [["D2",73.42],["A2",110],["D3",146.83],["F♯3",185],["A3",220],["D4",293.66]]
+};
+const $ = id => document.getElementById(id);
+const sel = $("tuning"), noteEl = $("note"), statusEl = $("status"), needle = $("needle"), stringsEl = $("strings");
+let strings = [], recent = [], lastHit = 0;
+
+Object.keys(T).forEach(k => sel.add(new Option(k, k)));
+for (let i = -5; i <= 5; i++) {
+  const t = document.createElement("div");
+  t.className = "tick" + (i === 0 ? " zero" : "");
+  t.style.left = (50 + i * 10) + "%";
+  $("meter").appendChild(t);
+}
+function renderStrings() {
+  strings = T[sel.value];
+  stringsEl.innerHTML = strings.map((s, i) => `<div class="s" data-i="${i}">${s[0]}</div>`).join("");
+  show(null);
+}
+sel.onchange = () => { recent = []; renderStrings(); };
+
+function show(r) {
+  const els = stringsEl.children;
+  for (const el of els) el.className = "s";
+  if (!r) {
+    noteEl.textContent = "–"; noteEl.className = "";
+    needle.style.opacity = .15; needle.style.left = "50%";
+    if (running) statusEl.textContent = "Play a string";
+    return;
+  }
+  const ok = Math.abs(r.cents) <= 5;
+  noteEl.textContent = strings[r.i][0];
+  noteEl.className = ok ? "ok-text" : "";
+  els[r.i].className = "s on" + (ok ? " ok" : "");
+  needle.style.opacity = 1;
+  needle.style.background = ok ? "var(--ok)" : "var(--warn)";
+  needle.style.left = (50 + Math.max(-50, Math.min(50, r.cents))) + "%";
+  statusEl.textContent = ok ? "In tune" :
+    `${Math.abs(r.cents).toFixed(0)} cents ${r.cents < 0 ? "flat" : "sharp"} · ${r.f.toFixed(1)} Hz`;
+}
+
+// YIN pitch detection
+function yin(x, sr) {
+  const half = x.length >> 1;
+  const tauMin = Math.max(2, Math.floor(sr / 400));
+  const tauMax = Math.min(half - 1, Math.floor(sr / 60));
+  let e = 0;
+  for (let i = 0; i < x.length; i++) e += x[i] * x[i];
+  if (Math.sqrt(e / x.length) < 0.01) return null;
+  const c = new Float32Array(tauMax + 1);
+  c[0] = 1;
+  let run = 0;
+  for (let tau = 1; tau <= tauMax; tau++) {
+    let d = 0;
+    for (let j = 0; j < half; j++) { const v = x[j] - x[j + tau]; d += v * v; }
+    run += d;
+    c[tau] = run > 0 ? d * tau / run : 1;
+  }
+  let tau = tauMin, est = -1;
+  for (; tau <= tauMax; tau++) {
+    if (c[tau] < 0.15) {
+      while (tau + 1 <= tauMax && c[tau + 1] < c[tau]) tau++;
+      est = tau; break;
+    }
+  }
+  if (est < 1) return null;
+  let r = est;
+  if (est > 1 && est < tauMax) {
+    const a = c[est - 1], b = c[est], d = c[est + 1], den = 2 * (2 * b - d - a);
+    if (den) r += (d - a) / den;
+  }
+  return sr / r;
+}
+
+const cents = (f, t) => 1200 * Math.log2(f / t);
+let ctx, analyser, buf, running = false, stream, lastRun = 0;
+
+function loop(ts) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+  if (ts - lastRun < 60) return;
+  lastRun = ts;
+  analyser.getFloatTimeDomainData(buf);
+  const f = yin(buf, ctx.sampleRate);
+  if (f == null) {
+    if (performance.now() - lastHit > 600) { recent = []; show(null); }
+    return;
+  }
+  lastHit = performance.now();
+  recent.push(f); if (recent.length > 5) recent.shift();
+  const m = [...recent].sort((a, b) => a - b)[recent.length >> 1];
+  let best = 0;
+  strings.forEach((s, i) => { if (Math.abs(cents(m, s[1])) < Math.abs(cents(m, strings[best][1]))) best = i; });
+  show({ i: best, cents: cents(m, strings[best][1]), f: m });
+}
+
+async function start() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusEl.textContent = "This viewer doesn’t offer microphone access to the page. Open the link in Safari or host the file yourself.";
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+  } catch (e) {
+    const msgs = {
+      NotAllowedError: "Microphone permission was denied, either by you or by the viewer this page is embedded in. Try opening the link directly in Safari.",
+      NotFoundError: "No microphone was found.",
+      NotReadableError: "The microphone is in use by another app.",
+      SecurityError: "The viewer blocks microphone access for embedded pages. Open the link in Safari or host the file yourself."
+    };
+    statusEl.textContent = (msgs[e.name] || "Couldn’t start the microphone") + " (" + e.name + ")";
+    return;
+  }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  const src = ctx.createMediaStreamSource(stream);
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 4096;
+  buf = new Float32Array(analyser.fftSize);
+  src.connect(analyser);
+  running = true;
+  $("go").textContent = "Stop";
+  statusEl.textContent = "Play a string";
+  requestAnimationFrame(loop);
+}
+function stop() {
+  running = false;
+  stream && stream.getTracks().forEach(t => t.stop());
+  ctx && ctx.close();
+  $("go").textContent = "Start";
+  statusEl.textContent = "Tap Start, then play a string";
+  recent = []; show(null);
+}
+$("go").onclick = () => running ? stop() : start();
+renderStrings();
+</script>
+</body>
+</html>
